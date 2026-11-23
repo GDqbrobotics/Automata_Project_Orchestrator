@@ -2,7 +2,7 @@
 name: vision
 display_name: Vision System
 type: camera
-mqtt_topic: "automata/subsystem/{name}"
+mqtt_topic: automata/subsystem/{name}
 initial_state: initializing
 required: true
 metadata:
@@ -36,68 +36,79 @@ metadata:
         count: 2
         dimensions: 3
 
+  interface:
+    enabled: true
+    startup: 'docker compose -f docker-compose.orbbec.yml start automata-cv '
+    shutdown: 'docker compose -f docker-compose.orbbec.yml stop automata-cv '
+    cwd: ~/colcon_ws/automata_detection
+
 states:
   initializing:
-    description: "Camera is initializing"
+    description: Camera is initializing
     transitions:
       - event: init_complete
         target: ready
         actions:
           - log_event
-
       - event: error
         target: error
         actions:
           - log_event
-
   ready:
-    description: "Camera is ready and idle"
+    description: Camera is ready and idle
     transitions:
       - event: capture
         target: capturing
         actions:
           - log_event
-
       - event: error
         target: error
         actions:
           - log_event
-
+      - event: detect
+        target: detecting
+        actions:
+          - log_event
   capturing:
-    description: "Camera is actively capturing"
+    description: Camera is actively capturing
     transitions:
       - event: complete
         target: ready
         actions:
           - log_event
-
       - event: stop
         target: stopped
         actions:
           - log_event
-
       - event: error
         target: error
         actions:
           - log_event
-
   stopped:
-    description: "Camera has stopped capturing"
+    description: Camera has stopped capturing
     transitions:
       - event: ready
         target: ready
         actions:
           - log_event
-
       - event: capture
         target: capturing
         actions:
           - log_event
-
   error:
-    description: "Camera is in error state"
+    description: Camera is in error state
     transitions:
       - event: reset
+        target: ready
+        actions:
+          - log_event
+  detecting:
+    transitions:
+      - event: capture
+        target: capturing
+        actions:
+          - log_event
+      - event: detected
         target: ready
         actions:
           - log_event

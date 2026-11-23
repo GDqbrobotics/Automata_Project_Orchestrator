@@ -2,7 +2,7 @@
 name: xrf
 display_name: XRF Analyzer
 type: analyzer
-mqtt_topic: "automata/subsystem/{name}"
+mqtt_topic: automata/subsystem/{name}
 initial_state: initializing
 required: true
 metadata:
@@ -12,6 +12,11 @@ metadata:
   work_durations:
     measuring: 6.0
 
+  interface:
+    enabled: true
+    startup: python vanta_mqtt_app.py --broker localhost --port 1883
+    shutdown: ls
+    cwd: ~/mqtt_python_application/mqtt_client_tutorial/applications/Vanta\ xrf/
 states:
   initializing:
     description: "Analyzer is initializing"

@@ -227,7 +227,13 @@ class InterfaceProcessManager:
     # -- internals -----------------------------------------------------
 
     def _resolve(self, path: str) -> Path:
-        """Relative paths are resolved against the project root."""
+        """Relative paths are resolved against the project root.
+
+        Handles YAML-escaped spaces (backslash-space) which PyYAML
+        preserves as literal backslash-space sequences.
+        """
+        # Handle YAML-escaped spaces (backslash-space -> space)
+        path = path.replace('\\ ', ' ')
         p = Path(path).expanduser()
         return p if p.is_absolute() else (self._root / p)
 
