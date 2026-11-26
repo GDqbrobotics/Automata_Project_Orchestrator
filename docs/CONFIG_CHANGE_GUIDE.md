@@ -91,13 +91,30 @@ after a work state — there is no "measurement complete" event a subsystem
 can fire (`event:` actions on subsystem transitions are ignored and now
 rejected by validation). Therefore:
 
-- every subsystem **work state** must have a transition back to the ready
-  state, or the workflow waits for that subsystem forever;
+- every subsystem **work state** must be able to **reach** the ready state
+  through its outgoing transitions — directly, or through staged
+  intermediate work states (the robot positions in `measuring_xrf`, is at
+  the point in `xrf_point_reached`, and only then returns to ready);
+  a work state that can only reach `error`/`stopped` is refused;
 - an object state with `actor` / `parallel_actors` ends only when the
-  actor(s) report ready — the object transition event is just the label.
+  actor(s) report ready — the object transition event is just the label;
+- **staged stages (R13+):** an object state may declare
+  `meta.completion_state: <actor_state>` — the stage ends when the actor
+  reports THAT (intermediate) state instead of ready. Example: the
+  robot's positioning stage (`XRF_analysis`) ends when the robot reports
+  `xrf_point_reached`; the next object stage (`xrf_point_reached`) is
+  still owned by the robot and ends on its ready report — which is also
+  what keeps the next round's positioning command from racing the
+  robot's return to ready. `completion_state` must be a **work state**
+  of the actor's own machine (validated).
 
-Both rules are cross-checked by `ConfigService._validate_object` before the
-wizard saves anything, and the full split journey is exercised by
+The generic simulator self-completes every work state through its
+`complete` transition (or its first outgoing transition) after the state's
+`work_durations` time — staged chains just work.
+
+Both rules are cross-checked by `ConfigService._validate_object` and
+`_validate_subsystem` (reachability, not a direct ready link) before the
+wizard saves anything, and the full staged journey is exercised by
 `simulation_test.py`.
 
 ### Final States

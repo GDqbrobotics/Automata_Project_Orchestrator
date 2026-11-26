@@ -107,6 +107,12 @@ class SubsystemProcessManager:
         with self._lock:
             if self.is_running(name):
                 return True
+            # Sweep orphans first: a previous orchestrator (a crashed GUI,
+            # a killed test run) may have left its sim process detached and
+            # still MQTT-connected. A second process for the same subsystem
+            # would double every report and jam the state mirrors with
+            # foreign heartbeats.
+            self._kill_orphans(name)
             script = self._sim_dir / SIM_SCRIPT.format(name=name)
             if not script.exists():
                 logger.error("[sim] no simulator script for '%s' at %s", name, script)
@@ -131,6 +137,45 @@ class SubsystemProcessManager:
             _start_pipe_drainers(proc)
             self._procs[name] = proc
             return True
+
+    def _kill_orphans(self, name: str) -> None:
+        """Kill leftover sim processes of this subsystem from earlier runs.
+
+        The sims run detached (own session), so they survive the death of
+        the orchestrator that started them. Before starting a fresh one,
+        any process whose command line names this subsystem's sim script
+        (and is not one of OUR children) is terminated.
+        """
+        script_name = SIM_SCRIPT.format(name=name)
+        try:
+            out = subprocess.run(
+                ["pgrep", "-f", script_name],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return
+        own = {
+            proc.pid
+            for proc in self._procs.values()
+            if proc.poll() is None
+        }
+        for line in out.stdout.split():
+            try:
+                pid = int(line)
+            except ValueError:
+                continue
+            if pid in own or pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, signal.SIGTERM)
+                logger.warning(
+                    "[sim] killed orphaned process %d of subsystem '%s'",
+                    pid, name,
+                )
+            except (ProcessLookupError, PermissionError, OSError):
+                continue
 
     def stop(self, name: str, timeout: float = 5.0) -> None:
         """Stop the simulated subsystem process (safe when not running)."""

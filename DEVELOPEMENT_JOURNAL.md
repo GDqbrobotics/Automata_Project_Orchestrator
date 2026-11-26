@@ -13,7 +13,7 @@ Working prototype: TypeScript/Vite frontend + Python orchestrator + **process-ba
 - MQTT payload formats are configurable: `backend/config/mqtt_formats.yaml` maps every message kind to payload fields, with per-subsystem overrides (R10, `backend/messaging/message_format.py`); the adapters, the orchestrator receive path and the simulated subsystems all build/parse through it
 - Configuration wizard (debug mode only): 4 steps — workflow/global/object YAML, subsystem edit/add/remove, MQTT formats, review & save; backend `backend/services/config_service.py` validates, comment-preservingly patches and atomically writes, so the browser never touches files
 - Scenario memory (R14): a **Keep object scenario** switch in the top bar — Stop saves a snapshot (`backend/services/scenario_store.py`), Start resumes the run (no box scan; object states live in `backend/object_states/` and are never wiped by the orchestrator constructor any more), Reset discards it; unsafe/stale snapshots refuse the resume
-- Validation: `timeout 500 python backend/simulation_test.py` — **232 checks** (C14 message formats, C15 config service, C16 interface scripts, C19 scenario memory, wizard checks in C12); frontend `npm run build` clean
+- Validation: `timeout 500 python backend/simulation_test.py` — **242 checks** (C14 message formats, C15 config service, C16 interface scripts, C19 scenario memory, wizard checks in C12); frontend `npm run build` clean
 - Validate: `timeout 500 python backend/simulation_test.py` — **always wrap in a timeout** (a bug can make it hang forever)
 - All state machines are YAML-driven: `backend/config/workflow.yaml`, `object.yaml`, `subsystems/*.yaml`, `global.yaml`. Simulated subsystems load the *same* YAML as the orchestrator. Work durations live in the subsystem YAML metadata (`work_durations`).
 - The object flow is driven by `backend/orchestrator/pipeline.py` (PipelineController) from MQTT status reports — identical code path for simulated and real subsystems.
@@ -23,7 +23,43 @@ Working prototype: TypeScript/Vite frontend + Python orchestrator + **process-ba
 - The orchestrator's local **subsystem SM is a mirror, not a predictor**: issuing a command does NOT advance it (real subsystems lag); it only follows the state the subsystem reports over MQTT. An expected-state **discrepancy check** warns if a subsystem never reports the state it was commanded into (window: `orchestration.state_expect_timeout` in `global.yaml`, default 10 s).
 - **The YAML is the single source of truth** (docs/CONFIG_CHANGE_GUIDE.md, implemented 2026-10-08): no state/event names, subsystem names, topics, durations or button rules are hardcoded in Python or TypeScript. The GUI derives its operator-button matrix, state-machine graphs, tones and display vocabulary from the same YAML, broadcast at startup; a rename in `backend/config/` is a config-only change.
 
-## Latest changes (2026-11-16 — scenario memory, R14 + stability fixes)
+## Latest changes (2026-11-24 — staged measurement, R13+)
+
+- **Robot measurement split into two stages** (operator request): the robot
+  positions for the measurement (`measuring_xrf` / `measuring_raman`, work)
+  and then reports reaching the point (its SM moves to `xrf_point_reached` /
+  `raman_point_reached`); only when the instrument has measured does the
+  robot return to `ready`. On the object journey the round is now
+  `puntual_measurements → XRF_analysis (positioning, meta.completion_state:
+  xrf_point_reached) → xrf_point_reached (instrument at the point; its entry
+  action fires the measure request to the analyzer) → back to the dispatch`.
+  The instrument stage completes on the **robot's ready** (not the
+  analyzer's), so the next round's positioning command can never race the
+  robot's return to ready.
+- **Pipeline**: a single-actor stage may declare `meta.completion_state` —
+  the actor state that ends the stage instead of the generic work→ready
+  contract (`_reached_stage_completion`).
+- **Simulator**: a work state self-completes through its `complete`
+  transition or its first outgoing transition (staged chains work; a state
+  that cannot self-complete still warns).
+- **Wizard validation corrected** (operator question): the old rule demanded
+  a *direct* transition to ready from every work state — correct intent, too
+  strict letter. It is now a **reachability** check (work → … → ready,
+  without detouring through error/stopped), so staged machines validate; a
+  genuine dead-end is still refused. `meta.completion_state` is validated
+  (must be a work state of the actor's machine). The wizard's hint text
+  matches.
+- **Orphan sim sweep**: `SubsystemProcessManager.start` kills leftover
+  `<name>_sim.py` processes from crashed/killed earlier runs before starting
+  a fresh one — zombie sims reconnected to the new broker and jammed the
+  state mirrors with foreign heartbeats (the root of several flaky suite
+  runs).
+- **XRF real interface**: the Vanta app's startup command needs the broker
+  arguments (`--broker localhost --port 1883`) and its `cwd` may carry a
+  YAML-escaped space (`Vanta\ xrf`) — the interface manager now un-escapes
+  it. **242/242** pass; frontend build clean.
+
+## Earlier changes (2026-11-16 — scenario memory, R14 + stability fixes)
 
 - **Keep object scenario (R14)**: new top-bar switch, persisted server-side
   (`backend/services/scenario_store.py`: atomic snapshot + settings). With it

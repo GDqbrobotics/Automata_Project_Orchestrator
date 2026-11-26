@@ -146,9 +146,9 @@ def _object_journey() -> List[Tuple[str, str]]:
 
     The blueprint is linear except the points-dispatch state (R13): the
     pipeline picks the outgoing event by the object's remaining points.
-    For the walk, ONE measurement round of the first declared label is
-    taken (dispatch -> analysis -> back to the dispatch state), then the
-    done event completes the journey — modelling the shortest full pass.
+    For the walk, ALL measurement rounds are taken (dispatch -> analysis
+    -> intermediate -> back to dispatch) for each declared label, then
+    the done event completes the journey.
     """
 
     def _target_of(cfg: StateMachineConfig, event: str) -> Optional[str]:
@@ -160,7 +160,7 @@ def _object_journey() -> List[Tuple[str, str]]:
     steps: List[Tuple[str, str]] = []
     state = _OBJ_CFG.initial_state
     seen = {state}
-    dispatch_round_done = False
+    dispatch_rounds_done = 0
     while True:
         cfg = _OBJ_CFG.states.get(state)
         if cfg is None or not cfg.transitions:
@@ -168,35 +168,45 @@ def _object_journey() -> List[Tuple[str, str]]:
         meta = cfg.meta or {}
         dispatch = meta.get("points_dispatch")
         if isinstance(dispatch, dict):
-            if dispatch_round_done:
+            remaining = dispatch.get("remaining") or []
+            if dispatch_rounds_done >= len(remaining):
                 event = str(dispatch.get("done_event") or "")
             else:
-                remaining = dispatch.get("remaining") or []
-                event = (
-                    str((remaining[0] or {}).get("event") or "")
-                    if remaining
-                    else ""
-                )
+                event = str((remaining[dispatch_rounds_done] or {}).get("event") or "")
             target = _target_of(cfg, event)
             if target is None:
                 break
             steps.append((event, target))
-            if target in seen:
-                break  # safety
-            seen.add(target)
-            state = target
             if event == str(dispatch.get("done_event") or ""):
-                dispatch_round_done = True
-            else:
-                # The analysis state returns over its outgoing transition
-                # (the measurement round completes).
-                analysis_cfg = _OBJ_CFG.states.get(target)
-                if analysis_cfg and analysis_cfg.transitions:
-                    t0 = analysis_cfg.transitions[0]
-                    steps.append((t0.event, t0.target))
-                    seen.add(t0.target)
-                    state = t0.target
-                dispatch_round_done = True
+                # The round-robin is over: the done event leaves the
+                # dispatch state for the rest of the (linear) journey.
+                state = target
+                if target in seen:
+                    break
+                seen.add(target)
+                continue
+            # One measurement round: analysis -> (staged) intermediate ->
+            # back to this dispatch state. The dispatch state itself is
+            # revisited once per round — that is the design (R13), not a
+            # loop error.
+            walked = target
+            for _hop in range(4):  # safety: a round is at most a few hops
+                hop_cfg = _OBJ_CFG.states.get(walked)
+                if hop_cfg is None or not hop_cfg.transitions:
+                    break
+                if isinstance((hop_cfg.meta or {}).get("points_dispatch"), dict):
+                    break  # walked IS the dispatch state: round complete
+                t0 = hop_cfg.transitions[0]
+                steps.append((t0.event, t0.target))
+                walked = t0.target
+            if walked != state:
+                # The round did not return to the dispatch state: the
+                # journey continues from wherever it landed.
+                state = walked
+                if state in seen:
+                    break
+                seen.add(state)
+            dispatch_rounds_done += 1
             continue
         t = cfg.transitions[0]
         steps.append((t.event, t.target))
@@ -1193,16 +1203,21 @@ def test_object_state_machine_config() -> None:
         # After the AI, the object reaches the points-dispatch state: the
         # pipeline fires one analysis event per remaining point of
         # interest (labeled xrf / raman, R13) and the done event when all
-        # are measured. Each analysis transition commands its round
-        # (robot + analyzer); the analysis states return to the dispatch
-        # state when their parallel actors report back ready.
+        # are measured. Each analysis transition commands its round.
+        # New sequential flow (R13+): puntual_measurements dispatches to
+        # XRF_analysis/RAMAN_analysis (robot positioning); robot completes
+        # positioning -> xrf_point_reached/raman_point_reached fires
+        # xrf/raman measure; analyzer completes -> back to dispatch.
         "puntual_measurements": [
             "robot_first/measure_xrf",
-            "xrf/measure",
             "robot_first/measure_raman",
-            "raman/measure",
             "robot_first/return",
         ],
+        # Staged round (R13+): the OBJECT's XRF_analysis -> xrf_point_reached
+        # transition fires the instrument measure request when the robot
+        # reports reaching the point (the robot's positioning stage ends).
+        "XRF_analysis": ["xrf/measure"],
+        "RAMAN_analysis": ["raman/measure"],
     }
     for state, expected_events in expected_scoped_events.items():
         if state not in manager.config.states:
@@ -2651,8 +2666,10 @@ def test_config_service() -> None:
         except ConfigError:
             results.check(True, "render_state_machine validates state names")
 
-        # Completion contract: a work state with no way back to ready is
-        # refused (the exact mistake that stalls the pipeline).
+        # Completion contract (reachability, R13+): a work state that cannot
+        # reach the ready state through its transitions (directly or via
+        # staged intermediate states) is refused — the exact mistake that
+        # stalls the pipeline.
         broken_robot = yaml.safe_load(
             (config_dir / "subsystems" / "robot_first.yaml").read_text()
         )
@@ -2660,7 +2677,7 @@ def test_config_service() -> None:
         broken_text = yaml.safe_dump(broken_robot, sort_keys=False)
         results.check(
             any(
-                "no transition back to the ready state" in e
+                "cannot reach the" in e
                 for e in service.validate_content(
                     "backend/config/subsystems/robot_first.yaml", broken_text
                 )

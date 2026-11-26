@@ -264,13 +264,22 @@ class SubsystemSimulator:
             duration = self.work_durations.get(
                 new_state, self.global_config.simulation_default_work_duration
             )
-            complete_event = self.config.event_to(new_state, self._ready_state)
-            if complete_event:
-                self._schedule(complete_event, duration, new_state)
+            # Work completion: prefer the conventional 'complete' event
+            # (R2), else the state's first outgoing transition. The target
+            # may be an intermediate state (e.g. the robot's
+            # xrf_point_reached): the stage chain continues from there.
+            transitions = self.config.get_available_transitions(new_state)
+            event = (
+                "complete"
+                if "complete" in transitions
+                else (next(iter(transitions)) if transitions else None)
+            )
+            if event:
+                self._schedule(event, duration, new_state)
             else:
                 logger.warning(
-                    "[%s] work state '%s' has no transition to the ready "
-                    "state – it will not self-complete",
+                    "[%s] work state '%s' has no outgoing transitions "
+                    "– it will not self-complete",
                     self.name, new_state,
                 )
 

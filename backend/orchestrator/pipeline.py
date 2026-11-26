@@ -364,9 +364,28 @@ class PipelineController:
                 and was_state is not None
                 and was_state not in non_work
             )
+            if not completed and was_state is not None and was_state not in non_work:
+                # Staged completion (R13+): a single-actor stage may declare
+                # ``meta.completion_state`` — the actor state that ends the
+                # stage (e.g. the robot's 'xrf_point_reached' ends the
+                # positioning stage and starts the instrument's) instead of
+                # the generic work→ready contract.
+                completed = self._reached_stage_completion(name, state)
             if completed:
                 self._on_subsystem_completed(name, was_state)
             self._advance()
+
+    def _reached_stage_completion(self, actor: str, state: str) -> bool:
+        """Did ``actor`` just report the completion state of the object
+        stage it is currently working on? (R13+ ``completion_state``.)"""
+        for object_state in self._actor_states.get(actor, []):
+            object_id = self._object_in_state(object_state)
+            if object_id is None:
+                continue
+            meta = self._state_meta.get(object_state, {})
+            if str(meta.get("completion_state") or "") == state:
+                return True
+        return False
 
     def reset(self) -> None:
         """Clear all pipeline bookkeeping (new workflow run)."""

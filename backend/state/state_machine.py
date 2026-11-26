@@ -117,6 +117,17 @@ class StateMachineConfig:
                 return t.event
         return None
 
+    def get_available_transitions(self, state: Optional[str] = None) -> Dict[str, str]:
+        """Return available transitions from a state (or current state) as
+        a mapping of event -> target.
+        """
+        if state is None:
+            state = self.initial_state
+        st = self.states.get(state)
+        if st is None:
+            return {}
+        return {t.event: t.target for t in st.transitions}
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize the state machine definition (for the frontend).
 

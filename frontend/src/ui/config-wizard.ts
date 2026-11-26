@@ -1074,9 +1074,9 @@ export class ConfigWizard {
     form.appendChild(el('h5', 'cw-form-title', 'State machine'));
     const scopeHint =
       file.category === 'subsystem'
-        ? 'Every work state needs a transition back to the ready state: completion is detected when the subsystem reports ready (subsystem transitions cannot fire internal events).'
+        ? 'Every work state must be able to reach the ready state through its transitions (directly or via staged intermediate work states): completion is detected when the subsystem reports ready after work (subsystem transitions cannot fire internal events).'
         : file.category === 'object'
-          ? 'The object journey is linear: the pipeline fires each state\u2019s outgoing transition when its actor(s) complete. Actors must be subsystems that report back to the ready state.'
+          ? 'The object journey is linear: the pipeline fires each state\u2019s outgoing transition when its actor(s) complete. Actors must be subsystems that report back to the ready state. A stage can also end on a declared meta.completion_state (an intermediate state of the actor\u2019s machine).'
           : 'The lifecycle machine: transitions drive the operator buttons, the readiness gate, the error handling and the hardware commands.';
     form.appendChild(
       el(

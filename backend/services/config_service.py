@@ -483,6 +483,30 @@ class ConfigService:
         }
 
     @staticmethod
+    def _work_reaches_ready(
+        states: Dict[str, Any], start: str, ready: str, non_work: set
+    ) -> bool:
+        """Can the work state ``start`` reach the ready state following its
+        outgoing transitions, without detouring through the abort states
+        (error / stopped / other non-work states)? Staged chains count:
+        measuring_xrf → xrf_point_reached → ready is a valid completion
+        path even though neither link points at ready directly.
+        """
+        visited: set = set()
+        stack = [start]
+        while stack:
+            state = stack.pop()
+            if state == ready:
+                return True
+            if state in visited or state in non_work:
+                continue
+            visited.add(state)
+            for t in (states.get(state) or {}).get("transitions") or []:
+                if isinstance(t, dict) and t.get("target"):
+                    stack.append(str(t["target"]))
+        return False
+
+    @staticmethod
     def _actor_can_complete(
         actor: str, machines: Dict[str, Dict[str, Any]], non_work: set, ready: str
     ) -> bool:
@@ -646,6 +670,12 @@ class ConfigService:
         # The pipeline (and the generic simulator) detect completion when a
         # subsystem reports the ready state after a work state: a work state
         # with no way back to ready would make the workflow wait forever.
+        # The way back may be INDIRECT (staged work: the robot positions in
+        # 'measuring_xrf', reaches the point in 'xrf_point_reached', and
+        # only then returns to ready), so the contract is *reachability*:
+        # every work state must be able to reach the ready state through
+        # its outgoing transitions, without detouring through the
+        # error/stopped states (an abort is not a completion).
         # Subsystem transitions are also not allowed to fire internal
         # events: that path is not wired (subsystems only report states).
         vocabulary = self._shared_vocabulary()
@@ -656,12 +686,14 @@ class ConfigService:
             if not isinstance(state_def, dict):
                 continue
             transitions = state_def.get("transitions") or []
-            targets = {t.get("target") for t in transitions if isinstance(t, dict)}
-            if state_name not in non_work and ready not in targets:
+            if state_name not in non_work and not self._work_reaches_ready(
+                states, state_name, ready, non_work
+            ):
                 errors.append(
-                    f"State '{state_name}' is a work state with no transition back to "
-                    f"the ready state '{ready}': the subsystem could never report "
-                    "completion and the workflow would wait for it forever"
+                    f"State '{state_name}' is a work state that cannot reach the "
+                    f"ready state '{ready}' through its transitions (directly or "
+                    "through staged intermediate work states): the subsystem could "
+                    "never report completion and the workflow would wait for it forever"
                 )
             for t in transitions:
                 if not isinstance(t, dict):
@@ -911,6 +943,28 @@ class ConfigService:
                     errors.append(
                         f"State '{state_name}': actor_op '{op}' is not a task_chain "
                         f"op of '{actor}'"
+                    )
+
+            # Staged completion (R13+): the stage ends when the actor reports
+            # this state (an intermediate of its own machine) instead of the
+            # generic work→ready contract. It must exist in the actor's
+            # machine and be a WORK state (the stage ends mid-work, e.g. the
+            # robot reaching the measurement point).
+            completion_state = str(meta.get("completion_state") or "")
+            if completion_state:
+                actor = str(meta.get("actor") or "")
+                actor_states = machines.get(actor) or {}
+                if completion_state not in actor_states:
+                    errors.append(
+                        f"State '{state_name}': meta.completion_state "
+                        f"'{completion_state}' is not a state of the actor "
+                        f"'{actor or '(missing)'}'" 
+                    )
+                elif completion_state in non_work:
+                    errors.append(
+                        f"State '{state_name}': meta.completion_state "
+                        f"'{completion_state}' must be a work state of "
+                        f"'{actor}' (the stage ends when the actor enters it)"
                     )
 
             command = meta.get("rotate_command")

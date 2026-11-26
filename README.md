@@ -283,7 +283,9 @@ timeout 500 python backend/simulation_test.py
 The suite starts a broker, all simulated subsystems and the orchestrator,
 then drives a complete run through the WebSocket (like the real GUI would)
 and validates every state transition, the MQTT exchanges and the physical
-invariants of the machine (one object per disk, one in transit). Always
+invariants of the machine (one object per disk, one in transit), the
+staged measurement rounds (robot positioning → instrument at the point →
+robot ready) and the stop/start scenario recovery. Always
 wrap it in a timeout: a regression can make the pipeline hang, and without
 a timeout the suite would too.
 
