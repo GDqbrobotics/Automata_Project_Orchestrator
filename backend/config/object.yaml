@@ -190,7 +190,7 @@ states:
         target: puntual_measurements
         actions:
           - log_event
-          - event: robot_first/xrf_complete
+          - event: robot_first/measurement_complete
   RAMAN_analysis:
     description: Robot is positioning for the Raman measurement
     meta:
@@ -213,7 +213,7 @@ states:
         target: puntual_measurements
         actions:
           - log_event
-          - event: robot_first/raman_complete
+          - event: robot_first/measurement_complete
   moving_to_box:
     description: Object is being moved from the disk back to its original position
       in the box
