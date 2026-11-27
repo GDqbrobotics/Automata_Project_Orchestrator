@@ -121,6 +121,8 @@ export interface ObjectInfo {
   alias?: string;
   /** Measurement points received so far (R12), shown in the object window. */
   points?: ObjectPointsData[];
+  /** Vision system capture image URL (when vision is real). */
+  vision_image_url?: string;
 }
 
 /** One transition edge in a state machine definition (from YAML). */

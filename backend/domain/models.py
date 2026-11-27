@@ -391,6 +391,9 @@ class ObjectInfo:
     # gripper contact points from vision, the AI points of interest, ...
     # Each entry: {kind, source, object_id, received_at, points: [...]}
     points: List[Dict[str, Any]] = field(default_factory=list)
+    # Vision system capture image URL (when vision is real).
+    # Path format: /api/vision-image/{object_id} (served by backend).
+    vision_image_url: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -402,6 +405,7 @@ class ObjectInfo:
             "transitions": self.transitions,
             "alias": self.alias,
             "points": self.points,
+            "vision_image_url": self.vision_image_url,
         }
 
 

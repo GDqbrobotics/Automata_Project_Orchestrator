@@ -3,6 +3,7 @@ import type {
   SubsystemStatus,
   WorkflowCommand,
   WorkflowStateType,
+  ObjectInfo,
 } from '../contracts.js';
 import { FrontendClient } from '../api/client.js';
 import { createInitialState, reduceState, type UiState } from '../state/store.js';
@@ -34,7 +35,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
  * Semantic tone class for a subsystem card.
  *
  * The backend computes the tone from the configured vocabulary
- * (global.yaml `states:` — which states are ready / non-work / error), so
+ * (global.yaml `states:` -- which states are ready / non-work / error), so
  * the UI renders it as-is instead of enumerating state names (F3). A
  * missing info means the subsystem has not reported yet: offline.
  */
@@ -45,7 +46,7 @@ function subsystemTone(info: SubsystemStatus | undefined): string {
 
 /**
  * The workflow's error state, from the broadcast definition
- * (workflow.yaml metadata.error_state) — the state that shows the concrete
+ * (workflow.yaml metadata.error_state) -- the state that shows the concrete
  * error detail in the workflow message (F5).
  */
 function workflowErrorState(s: UiState): string | null {
@@ -142,7 +143,7 @@ export class App {
 
   /**
    * Validate an alias against the backend's constraint (global.yaml
-   * alias_pattern, broadcast in the display config — F7).
+   * alias_pattern, broadcast in the display config -- F7).
    * @returns an error message, or null when the alias is valid.
    */
   validateAlias(alias: string): string | null {
@@ -321,7 +322,6 @@ export class App {
   private updateObjectsGrid(): void {
     const grid = document.getElementById('objectsGrid');
     if (!grid) return;
-    grid.innerHTML = '';
 
     const countEl = document.getElementById('objectsCount');
     if (countEl) {
@@ -331,6 +331,7 @@ export class App {
 
     const objects = this.state.objects;
     if (objects.length === 0) {
+      grid.innerHTML = '';
       grid.appendChild(el('div', 'empty-hint', 'No objects tracked yet'));
       return;
     }
@@ -344,58 +345,215 @@ export class App {
         : undefined;
     const stateStyles = buildStateStyles(stateOrder, stateColors);
     const totalSteps = getTotalSteps(stateOrder);
-    // The "done" styling follows the object journey's final states
-    // (object.yaml, F4) instead of a hardcoded color class.
     const finalStates = this.state.objectFinalStates;
 
-    for (const obj of objects) {
+    // Track existing cards by object_id for incremental updates
+    const existingCards = new Map<string, HTMLElement>();
+    for (const child of grid.children) {
+      if (child instanceof HTMLElement && child.dataset.objectId) {
+        existingCards.set(child.dataset.objectId, child);
+      }
+    }
+
+    const newCardElements: HTMLElement[] = [];
+    const seenObjectIds = new Set<string>();
+
+    for (const obj of this.state.objects) {
+      const objectId = obj.object_id;
+      seenObjectIds.add(objectId);
+
       const style = stateStyles[obj.state] || { colorClass: 'gray', stepIndex: 0 };
       const stepIndex = style.stepIndex;
       const percent =
         totalSteps > 0 ? Math.round(((stepIndex + 1) / totalSteps) * 100) : 0;
-
-      const card = el('div', 'object-card');
       const done =
         finalStates.length > 0
           ? finalStates.includes(obj.state)
           : style.colorClass === 'analyzed';
-      if (done) card.classList.add('is-done');
-      card.title = 'Click to view state machine and internal messages';
 
-      const top = el('div', 'object-top');
-      top.appendChild(el('span', 'object-name', obj.object_id));
-      const chip = el('span', `object-state state-${style.colorClass}`, obj.state);
-      chip.title = obj.state;
-      top.appendChild(chip);
-
-      const foot = el('div', 'object-foot');
-      const bar = el('div', 'object-bar');
-      const barFill = el('div', 'object-bar-fill');
-      barFill.style.width = `${percent}%`;
-      bar.appendChild(barFill);
-      foot.appendChild(bar);
-      foot.appendChild(
-        el('span', 'object-step', `${stepIndex + 1}/${totalSteps}`),
-      );
-
-      card.appendChild(top);
-      if (obj.alias) {
-        const aliasEl = el('div', 'object-alias', obj.alias);
-        aliasEl.title = 'Alias ID (local database)';
-        card.appendChild(aliasEl);
+      let card = existingCards.get(objectId);
+      if (card) {
+        // Update existing card in place
+        this.updateObjectCard(card, obj, style, stepIndex, percent, done, finalStates, totalSteps);
+        existingCards.delete(objectId);
+      } else {
+        // Create new card
+        card = this.createObjectCard(obj, style, stepIndex, percent, done, finalStates, totalSteps);
       }
-      card.appendChild(el('div', 'object-state-desc', obj.state_description || ''));
-      card.appendChild(foot);
-
-      card.addEventListener('click', () => this.openDetail('object', obj.object_id));
-      grid.appendChild(card);
+      newCardElements.push(card);
     }
+
+    // Remove cards for objects that no longer exist
+    for (const [, oldCard] of existingCards) {
+      oldCard.remove();
+    }
+
+    // Reorder cards only when the order actually differs: appendChild
+    // MOVES nodes (remove + insert), which forces a reflow and visibly
+    // flickers the images every status broadcast.
+    let orderChanged = newCardElements.length !== grid.children.length;
+    if (!orderChanged) {
+      for (let i = 0; i < newCardElements.length; i++) {
+        if (grid.children[i] !== newCardElements[i]) {
+          orderChanged = true;
+          break;
+        }
+      }
+    }
+    if (orderChanged) {
+      for (const card of newCardElements) {
+        grid.appendChild(card); // moves existing nodes into position
+      }
+    }
+
+    // Clean up empty-hint if present
+    const emptyHint = grid.querySelector('.empty-hint');
+    if (emptyHint) emptyHint.remove();
+  }
+
+  private createObjectCard(
+    obj: ObjectInfo,
+    style: { colorClass: string; stepIndex: number },
+    stepIndex: number,
+    percent: number,
+    done: boolean,
+    finalStates: string[],
+    totalSteps: number
+  ): HTMLElement {
+    const card = el('div', 'object-card');
+    card.dataset.objectId = obj.object_id;
+    if (done) card.classList.add('is-done');
+    card.title = 'Click to view state machine and internal messages';
+
+    const top = el('div', 'object-top');
+    top.appendChild(el('span', 'object-name', obj.object_id));
+    const chip = el('span', `object-state state-${style.colorClass}`, obj.state);
+    chip.title = obj.state;
+    top.appendChild(chip);
+
+    const foot = el('div', 'object-foot');
+    const bar = el('div', 'object-bar');
+    const barFill = el('div', 'object-bar-fill');
+    barFill.style.width = `${percent}%`;
+    bar.appendChild(barFill);
+    foot.appendChild(bar);
+    foot.appendChild(el('span', 'object-step', `${stepIndex + 1}/${totalSteps}`));
+
+    card.appendChild(top);
+    if (obj.alias) {
+      const aliasEl = el('div', 'object-alias', obj.alias);
+      aliasEl.title = 'Alias ID (local database)';
+      card.appendChild(aliasEl);
+    }
+    if (obj.vision_image_url) {
+      const img = document.createElement('img');
+      img.src = obj.vision_image_url;
+      img.alt = `Vision capture for ${obj.object_id}`;
+      img.className = 'object-vision-image';
+      img.title = 'Vision system capture';
+      img.loading = 'lazy';
+      img.onerror = () => {
+        img.style.display = 'none';
+        console.warn(`Vision image not found: ${img.src}`);
+      };
+      card.appendChild(img);
+    }
+    card.appendChild(el('div', 'object-state-desc', obj.state_description || ''));
+
+    const foot2 = el('div', 'object-foot');
+    const bar2 = el('div', 'object-bar');
+    const barFill2 = el('div', 'object-bar-fill');
+    barFill2.style.width = `${percent}%`;
+    bar2.appendChild(barFill2);
+    foot2.appendChild(bar2);
+    foot2.appendChild(el('span', 'object-step', `${stepIndex + 1}/${totalSteps}`));
+    card.appendChild(foot2);
+
+    card.addEventListener('click', () => this.openDetail('object', obj.object_id));
+    return card;
+  }
+
+  private updateObjectCard(
+    card: HTMLElement,
+    obj: ObjectInfo,
+    style: { colorClass: string; stepIndex: number },
+    stepIndex: number,
+    percent: number,
+    done: boolean,
+    finalStates: string[],
+    totalSteps: number
+  ): void {
+    card.dataset.objectId = obj.object_id;
+    card.classList.toggle('is-done', done);
+    card.title = 'Click to view state machine and internal messages';
+
+    const nameEl = card.querySelector('.object-name');
+    if (nameEl) nameEl.textContent = obj.object_id;
+
+    const chip = card.querySelector('.object-state') as HTMLElement | null;
+    if (chip) {
+      chip.textContent = obj.state;
+      chip.className = `object-state state-${style.colorClass}`;
+      chip.title = obj.state;
+    }
+
+    const barFill = card.querySelector('.object-bar-fill') as HTMLElement | null;
+    if (barFill) barFill.style.width = `${percent}%`;
+
+    const stepEl = card.querySelector('.object-step') as HTMLElement | null;
+    if (stepEl) stepEl.textContent = `${stepIndex + 1}/${totalSteps}`;
+
+    const descEl = card.querySelector('.object-state-desc');
+    if (descEl) descEl.textContent = obj.state_description || '';
+
+    // Update alias
+    let aliasEl = card.querySelector('.object-alias') as HTMLElement | null;
+    if (obj.alias) {
+      if (!aliasEl) {
+        aliasEl = el('div', 'object-alias', obj.alias);
+        aliasEl.title = 'Alias ID (local database)';
+        const descEl = card.querySelector('.object-state-desc') as HTMLElement | null;
+        if (descEl) descEl.parentNode!.insertBefore(aliasEl, descEl);
+      } else {
+        aliasEl!.textContent = obj.alias;
+      }
+    } else if (aliasEl) {
+      aliasEl.remove();
+    }
+
+    // Update vision image
+    let imgEl = card.querySelector('.object-vision-image') as HTMLImageElement | null;
+    if (obj.vision_image_url) {
+      if (!imgEl) {
+        const newImg = document.createElement('img');
+        newImg.className = 'object-vision-image';
+        newImg.alt = `Vision capture for ${obj.object_id}`;
+        newImg.title = 'Vision system capture';
+        newImg.loading = 'lazy';
+        newImg.onerror = () => {
+          newImg.style.display = 'none';
+          console.warn(`Vision image not found: ${newImg.src}`);
+        };
+        const descEl = card.querySelector('.object-state-desc') as HTMLElement | null;
+        if (descEl) descEl.parentNode!.insertBefore(newImg, descEl);
+        imgEl = newImg;
+      }
+      if (imgEl && imgEl.src !== obj.vision_image_url) {
+        imgEl.src = obj.vision_image_url;
+      }
+    } else if (imgEl) {
+      imgEl.remove();
+    }
+
+    const stepEl2 = card.querySelector('.object-step') as HTMLElement | null;
+    if (stepEl2) stepEl2.textContent = `${stepIndex + 1}/${totalSteps}`;
+
+    card.classList.toggle('is-done', done);
   }
 
   private updateSubsystemGrid(): void {
     const grid = document.getElementById('subsystemGrid');
     if (!grid) return;
-    grid.innerHTML = '';
 
     // Prefer config order, but include any extra subsystems from status
     const configNames = this.state.subsystemsConfig.map((cfg) => cfg.name);
@@ -409,18 +567,30 @@ export class App {
     if (countEl) countEl.textContent = `${allNames.length}`;
 
     // Simulation mode: per-card SIM/REAL toggle (see simulation chip below).
-    // The toggle is allowed exactly while Start is — derived from the
+    // The toggle is allowed exactly while Start is -- derived from the
     // broadcast workflow definition (F1), not a hardcoded state table.
     const simInfo = this.state.simulation;
     const toggleAllowed = simInfo?.enabled
       ? deriveButtonRules(this.state.workflowStateMachine, this.state.workflowState).start
       : false;
 
+    // Incremental update: reuse the existing cards (keyed by subsystem
+    // name). A full innerHTML rebuild on every status broadcast resets
+    // hover/focus states and visibly flickers the whole panel.
+    const existingCards = new Map<string, HTMLElement>();
+    for (const child of grid.children) {
+      if (child instanceof HTMLElement && child.dataset.subsystemName) {
+        existingCards.set(child.dataset.subsystemName, child);
+      }
+    }
+
     if (allNames.length === 0) {
+      grid.innerHTML = '';
       grid.appendChild(el('div', 'empty-hint', 'No subsystems configured'));
       return;
     }
 
+    const orderedCards: HTMLElement[] = [];
     for (const name of allNames) {
       const config = this.state.subsystemsConfig.find((cfg) => cfg.name === name);
       const info = this.state.subsystems[name];
@@ -429,54 +599,116 @@ export class App {
       const displayName = config?.display_name || name;
       const description = info?.state_description || '';
 
-      const card = el('div', 'subsystem-card');
-      card.title = 'Click to view state machine and MQTT traffic';
-
-      const top = el('div', 'subsystem-top');
-      top.appendChild(el('span', `subsystem-dot tone-${tone}`));
-      const nameEl = el('span', 'subsystem-name', displayName);
-      if (config?.required) {
-        const badge = el('span', 'required-badge', '*');
-        badge.title = 'Required subsystem';
-        nameEl.appendChild(badge);
+      let card = existingCards.get(name);
+      if (!card) {
+        card = this.createSubsystemCard(name, displayName, config?.required ?? false, simInfo);
+        grid.appendChild(card);
+      } else {
+        existingCards.delete(name);
       }
-      top.appendChild(nameEl);
+      orderedCards.push(card);
 
-      // Simulation mode: SIM/REAL toggle chip on the card. Clicking it
-      // switches this subsystem between its simulated process and the real
-      // hardware, but only before the workflow starts (the backend enforces
-      // the same rule). Clicking the rest of the card still opens the
-      // inspector.
-      if (simInfo?.enabled) {
+      // Update the mutable bits in place
+      const dot = card.querySelector('.subsystem-dot');
+      if (dot) dot.className = `subsystem-dot tone-${tone}`;
+      const stateEl = card.querySelector('.subsystem-state');
+      if (stateEl) {
+        stateEl.textContent = state;
+        stateEl.className = `subsystem-state tone-${tone}`;
+      }
+      const descEl = card.querySelector('.subsystem-state-desc');
+      if (description) {
+        if (descEl) descEl.textContent = description;
+        else card.appendChild(el('div', 'subsystem-state-desc', description));
+      } else if (descEl) {
+        descEl.remove();
+      }
+
+      const chip = card.querySelector('.sim-toggle') as HTMLButtonElement | null;
+      if (simInfo?.enabled && chip) {
         const isSimulated = simInfo.simulated.includes(name);
-        const chip = el(
-          'button',
-          `sim-toggle${isSimulated ? ' is-sim' : ' is-real'}`,
-          isSimulated ? 'SIM' : 'REAL',
-        ) as HTMLButtonElement;
-        chip.type = 'button';
+        chip.textContent = isSimulated ? 'SIM' : 'REAL';
+        chip.className = `sim-toggle${isSimulated ? ' is-sim' : ' is-real'}`;
         chip.disabled = !toggleAllowed;
         chip.title = toggleAllowed
           ? isSimulated
-            ? 'Simulated by its simulated process – click to use the real subsystem'
-            : 'Served by the real subsystem – click to simulate it'
+            ? 'Simulated by its simulated process -- click to use the real subsystem'
+            : 'Served by the real subsystem -- click to simulate it'
           : 'Simulation can only be changed before starting the workflow';
-        chip.addEventListener('click', (e) => {
-          e.stopPropagation(); // do not open the inspector
-          this.toggleSubsystemSimulation(name);
-        });
-        top.appendChild(chip);
       }
-
-      card.appendChild(top);
-      card.appendChild(el('span', `subsystem-state tone-${tone}`, state));
-      if (description) {
-        card.appendChild(el('div', 'subsystem-state-desc', description));
-      }
-
-      card.addEventListener('click', () => this.openDetail('subsystem', name));
-      grid.appendChild(card);
     }
+
+    // Drop cards of subsystems that no longer exist
+    for (const [, oldCard] of existingCards) {
+      oldCard.remove();
+    }
+
+    // Reorder only when the order actually differs (appendChild moves nodes)
+    let orderChanged = orderedCards.length !== grid.children.length;
+    if (!orderChanged) {
+      for (let i = 0; i < orderedCards.length; i++) {
+        if (grid.children[i] !== orderedCards[i]) {
+          orderChanged = true;
+          break;
+        }
+      }
+    }
+    if (orderChanged) {
+      for (const card of orderedCards) {
+        grid.appendChild(card);
+      }
+    }
+  }
+
+  private createSubsystemCard(
+    name: string,
+    displayName: string,
+    required: boolean,
+    simInfo: { enabled: boolean; simulated: string[] } | null | undefined
+  ): HTMLElement {
+    const card = el('div', 'subsystem-card');
+    card.dataset.subsystemName = name;
+    card.title = 'Click to view state machine and MQTT traffic';
+
+    const top = el('div', 'subsystem-top');
+    top.appendChild(el('span', 'subsystem-dot'));
+    const nameEl = el('span', 'subsystem-name', displayName);
+    if (required) {
+      const badge = el('span', 'required-badge', '*');
+      badge.title = 'Required subsystem';
+      nameEl.appendChild(badge);
+    }
+    top.appendChild(nameEl);
+
+    // Simulation mode: SIM/REAL toggle chip on the card. Clicking it
+    // switches this subsystem between its simulated process and the real
+    // hardware, but only before the workflow starts (the backend enforces
+    // the same rule). Clicking the rest of the card still opens the
+    // inspector.
+    if (simInfo?.enabled) {
+      const isSimulated = simInfo.simulated.includes(name);
+      const chip = el(
+        'button',
+        `sim-toggle${isSimulated ? ' is-sim' : ' is-real'}`,
+        isSimulated ? 'SIM' : 'REAL',
+      ) as HTMLButtonElement;
+      chip.type = 'button';
+      chip.title = isSimulated
+        ? 'Simulated by its simulated process -- click to use the real subsystem'
+        : 'Served by the real subsystem -- click to simulate it';
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation(); // do not open the inspector
+        this.toggleSubsystemSimulation(name);
+      });
+      top.appendChild(chip);
+    }
+
+    card.appendChild(top);
+    card.appendChild(el('span', 'subsystem-state'));
+    card.appendChild(el('div', 'subsystem-state-desc'));
+
+    card.addEventListener('click', () => this.openDetail('subsystem', name));
+    return card;
   }
 
   /** Subsystems panel header: show the simulation summary in simulation mode. */
@@ -521,9 +753,19 @@ export class App {
     const objects = this.state.objects;
     const current = select.value;
 
+    // Rebuild the options only when the object id set changed: rebuilding
+    // on every broadcast resets the element's hover/focus state and makes
+    // the control flicker.
+    const signature = objects.map((o) => o.object_id).join('|');
+    if (select.dataset.signature === signature) {
+      if (current !== select.value) select.value = current;
+      return;
+    }
+    select.dataset.signature = signature;
+
     select.innerHTML = '';
     if (objects.length === 0) {
-      const opt = el('option', undefined, '— no objects —');
+      const opt = el('option', undefined, '-- no objects --');
       opt.value = '';
       opt.disabled = true;
       select.appendChild(opt);

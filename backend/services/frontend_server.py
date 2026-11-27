@@ -6,15 +6,17 @@ import asyncio
 import json
 import logging
 import threading
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import websockets
 from websockets.asyncio.server import ServerConnection
+from websockets.datastructures import Headers
+from websockets.http11 import Response
 
 from backend.domain.models import (
     BackendEvent,
     EventPayload,
-    SubsystemState,
     WorkflowCommand,
     WorkflowStatus,
 )
@@ -146,13 +148,43 @@ class FrontendServer:
             async with self._lock:
                 self._connected_clients.discard(websocket)
 
-    async def _replay_cached_status(self, websocket: ServerConnection) -> None:
-        """Send the last cached full-status payload to one client."""
-        if self._last_status_payload is not None:
-            try:
-                await websocket.send(json.dumps(self._last_status_payload))
-            except Exception:
-                pass
+    async def _handle_vision_image_request(self, request) -> "Response":
+        """Handle an HTTP request for a vision capture image.
+
+        Expected path: /api/vision-image/{object_id} — serves the JPEG the
+        real vision system wrote into its captures directory, so the
+        object cards can show the actual capture without a second server.
+        """
+        object_id = request.path[len('/api/vision-image/'):]
+        if not object_id or '/' in object_id:
+            return Response(400, 'Bad Request', Headers(), b'Invalid object_id')
+
+        captures_dir = getattr(self, '_vision_captures_dir', None)
+        if captures_dir is None:
+            return Response(
+                503, 'Service Unavailable', Headers(),
+                b'Vision captures directory not configured',
+            )
+
+        image_path = Path(captures_dir) / f'{object_id}.jpg'
+        if not image_path.exists():
+            return Response(404, 'Not Found', Headers(), b'Image not found')
+
+        try:
+            image_data = image_path.read_bytes()
+            return Response(
+                200,
+                'OK',
+                Headers({
+                    'Content-Type': 'image/jpeg',
+                    'Content-Length': str(len(image_data)),
+                    'Cache-Control': 'no-cache',
+                }),
+                image_data,
+            )
+        except Exception:
+            logger.exception('Failed to read vision image %s', image_path)
+            return Response(500, 'Internal Server Error', Headers(), b'Read error')
 
     # ------------------------------------------------------------------
     # Broadcasting state
@@ -240,6 +272,14 @@ class FrontendServer:
         """
         self._debug_topics = topics
         logger.info("Debug topics set: %d subsystems", len(topics))
+
+    def set_vision_captures_dir(self, captures_dir: str) -> None:
+        """Set the vision system captures directory for serving images.
+
+        Called by the orchestrator when the vision subsystem is real.
+        The directory should contain {object_id}.jpg files."""
+        self._vision_captures_dir = captures_dir
+        logger.info("Vision captures directory set: %s", captures_dir)
 
     def set_state_machine_definitions(
         self,
@@ -335,11 +375,18 @@ class FrontendServer:
             # websockets 14.x API:
             # websockets.serve() returns a 'serve' object that needs to be awaited
             # to get the actual Server instance. The bind happens here.
+            # process_request handles HTTP requests (e.g., vision images)
+            async def _process_request(connection, request):
+                if request.path.startswith('/api/vision-image/'):
+                    return await self._handle_vision_image_request(request)
+                return None  # Let websockets handle WebSocket upgrade
+
             try:
                 serve_obj = websockets.serve(
                     self._ws_handler,
                     self.host,
                     self.port,
+                    process_request=_process_request,
                 )
                 self._server = await serve_obj
             except Exception as exc:

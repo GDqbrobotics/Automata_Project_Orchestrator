@@ -686,6 +686,8 @@ class WorkflowOrchestrator:
     def _handle_start(self, data: Dict[str, Any]) -> None:
         logger.info("Operator: start_workflow")
         wf = self.workflow_names
+        # Clean interface_logs directory before starting new workflow
+        self._clean_interface_logs()
         # Simulation mode: make sure the simulated subsystem processes
         # that are toggled on are actually running (restart any that died).
         self._ensure_simulated_processes_running()
@@ -742,6 +744,10 @@ class WorkflowOrchestrator:
                 if event and event not in adapter.report_events:
                     adapter.fire_transition(event)
                     self._refresh_subsystem_info(name)
+
+        # Force all subsystem state machines to initializing state on workflow start.
+        # This ensures a clean slate regardless of their previous state.
+        self._reset_all_subsystem_state_machines()
 
         # If all required subsystems already report ready, enter running now;
         # otherwise the next status report over MQTT will trigger it.
@@ -1065,6 +1071,11 @@ class WorkflowOrchestrator:
                 "[sim] subsystem '%s' toggled ON (simulated process started)",
                 name,
             )
+
+        # The vision captures directory is served while vision is REAL:
+        # the operator toggles vision AFTER the orchestrator started (start()
+        # saw it simulated), so re-evaluate on every toggle.
+        self._update_vision_captures_dir()
 
         self._reset_subsystem_view(name)
         # NOTE (R11): toggling SIM->REAL does NOT start the subsystem's
@@ -1452,6 +1463,49 @@ class WorkflowOrchestrator:
         """Drop every pending expected-state check (cancel their timers)."""
         for _adapter in self.adapters.values():
             _adapter.reset_expected()
+
+    def _reset_all_subsystem_state_machines(self) -> None:
+        """Force all subsystem state machines to their initial state (initializing).
+
+        This is called on every workflow start to ensure a clean slate,
+        regardless of what state the subsystems were left in from a previous run.
+        For simulated subsystems, the processes are restarted to ensure they
+        also start fresh. The state machines are reset to their initial state
+        and the new state is published over MQTT so the orchestrator's mirrors
+        and the frontend are in sync."""
+        # Restart all simulated processes to ensure they start fresh
+        if self._sim_procs is not None:
+            for name in list(self._sim_procs._procs.keys()):
+                if self._sim_procs.is_running(name):
+                    logger.info("[sim] restarting simulated subsystem '%s' for clean workflow start", name)
+                    self._sim_procs.stop(name)
+                    self._sim_procs.start(name)
+
+        # Reset the local state machines to their initial state
+        for name, adapter in self.adapters.items():
+            if adapter.state_machine is None:
+                continue
+            initial_state = adapter.state_machine.config.initial_state
+            adapter.state_machine.current_state = initial_state
+            self._refresh_subsystem_info(name)
+            logger.info(
+                "Subsystem '%s' state machine reset to '%s' on workflow start",
+                name, initial_state,
+            )
+
+    def _clean_interface_logs(self) -> None:
+        """Clean the interface_logs directory before starting a new workflow."""
+        log_dir = _PROJECT_ROOT / "backend" / "interface_logs"
+        if log_dir.exists():
+            for log_file in log_dir.glob("*.log"):
+                try:
+                    log_file.unlink()
+                except OSError as exc:
+                    logger.warning(
+                        "Could not remove interface log %s: %s",
+                        log_file, exc,
+                    )
+            logger.info("Interface logs directory cleaned for new workflow")
 
     def _start_workflow_immediately(self) -> None:
         """Start the workflow immediately from idle when all subsystems are ready."""
@@ -2251,9 +2305,64 @@ class WorkflowOrchestrator:
             },
         )
 
+    def _update_vision_captures_dir(self) -> None:
+        """Point the frontend server at the real vision system's captures
+        directory (object cards show the actual captures).
+
+        Evaluated on orchestrator start AND on every SIM/REAL toggle: the
+        operator toggles vision to REAL after the orchestrator started, so
+        a one-shot configuration at start() would miss it and the image
+        endpoint would answer 503 while the object cards kept requesting
+        the images.
+        """
+        vision_adapter = self.adapters.get("vision")
+        if vision_adapter is None or "vision" in self._simulated:
+            return
+        vision_interface = vision_adapter.metadata.get("interface")
+        if not isinstance(vision_interface, dict) or not vision_interface.get("cwd"):
+            return
+        captures_dir = Path(
+            str(vision_interface["cwd"]).replace("\\ ", " ")
+        ).expanduser() / "captures"
+        self.frontend.set_vision_captures_dir(str(captures_dir))
+
+    def _build_vision_image_map(self) -> Dict[str, str]:
+        """Build a map of object_id -> vision image URL for real vision system.
+
+        Returns a map of object_id -> image URL (served by /api/vision-image/{object_id}).
+        Only populated when vision subsystem is real (not simulated) and the
+        image file exists at the configured captures directory."""
+        image_map: Dict[str, str] = {}
+        # Check if vision is real (not in simulated list)
+        if "vision" in self._simulated:
+            return image_map
+        # Get vision captures directory from interface config or use default
+        vision_adapter = self.adapters.get("vision")
+        if vision_adapter is None:
+            return image_map
+        vision_interface = vision_adapter.metadata.get("interface")
+        if not vision_interface or not vision_interface.get("cwd"):
+            return image_map
+        cwd = Path(vision_interface["cwd"]).expanduser()
+        # Captures directory is typically cwd/captures or a configured subdirectory
+        captures_dir = cwd / "captures"
+        if not captures_dir.exists():
+            return image_map
+        # Build map for all current objects
+        for obj in self.object_manager.get_all_objects_info():
+            object_id = obj.get("object_id")
+            if not object_id:
+                continue
+            image_path = captures_dir / f"{object_id}.jpg"
+            if image_path.exists():
+                image_map[object_id] = f"/api/vision-image/{object_id}"
+        return image_map
+
     def _get_status(self) -> WorkflowStatus:
         with self._lock:
             self._status.scenario_memory = self._scenario_memory_enabled
+            # Build vision image URL map if vision is real
+            vision_image_map = self._build_vision_image_map()
             self._status.objects = [
                 ObjectInfo(
                     object_id=obj["object_id"],
@@ -2264,6 +2373,7 @@ class WorkflowOrchestrator:
                     transitions=obj.get("transitions", []),
                     alias=obj.get("alias", ""),
                     points=self._points_store.info(obj["object_id"]),
+                    vision_image_url=vision_image_map.get(obj["object_id"], ""),
                 )
                 for obj in self.object_manager.get_all_objects_info()
             ]
@@ -2278,6 +2388,8 @@ class WorkflowOrchestrator:
             # the correct objects list (not an empty array that would
             # overwrite the frontend's objects with []).
             initial_state, _ = self._object_initial
+            # Build vision image map for real vision system
+            vision_image_map = self._build_vision_image_map()
             self._status.objects = [
                 ObjectInfo(
                     object_id=obj["object_id"],
@@ -2290,6 +2402,7 @@ class WorkflowOrchestrator:
                     # Stored measurement points (R12), shown in the object
                     # window as soon as they arrive over MQTT.
                     points=self._points_store.info(obj["object_id"]),
+                    vision_image_url=vision_image_map.get(obj["object_id"], ""),
                 )
                 for obj in objects_info
             ]
@@ -2299,11 +2412,18 @@ class WorkflowOrchestrator:
         points_by_id = {
             info.object_id: info.points for info in self._status.objects
         }
+        vision_image_by_id = {
+            info.object_id: info.vision_image_url for info in self._status.objects
+        }
         self._fire_frontend_event(
             BackendEvent.WORKFLOW_STATE_CHANGED.value,
             {
                 "objects": [
-                    {**obj, "points": points_by_id.get(obj.get("object_id"), [])}
+                    {
+                        **obj,
+                        "points": points_by_id.get(obj.get("object_id"), []),
+                        "vision_image_url": vision_image_by_id.get(obj.get("object_id"), ""),
+                    }
                     for obj in objects_info
                 ]
             },
@@ -2528,6 +2648,10 @@ class WorkflowOrchestrator:
                 "Simulation mode: %d of %d subsystems simulated",
                 len(self._simulated), len(self.adapters),
             )
+        # Vision real system: configure the captures directory for image
+        # serving (no-op while vision is simulated; re-evaluated on every
+        # SIM/REAL toggle — see _handle_toggle_subsystem_simulation).
+        self._update_vision_captures_dir()
         # NOTE (R11): the real interfaces are deliberately NOT started here.
         # Launching the GUI must not power the subsystems; their interface
         # scripts run when the workflow starts (see _handle_start) and stop

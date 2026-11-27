@@ -184,9 +184,12 @@ def start_frontend(ws_port: int = 8080) -> subprocess.Popen:
         "npm", "run", "dev",
     ]
     
-    # Set environment variable for backend WebSocket URL
+    # Set environment variables for the backend endpoints: the WS URL the
+    # UI connects to, and the backend HTTP port the vision-image proxy
+    # targets (frontend/vite.config.ts reads VITE_BACKEND_PORT).
     env = os.environ.copy()
     env["VITE_WS_URL"] = f"ws://localhost:{ws_port}"
+    env["VITE_BACKEND_PORT"] = str(ws_port)
     
     logger.info("Starting frontend dev server...")
     

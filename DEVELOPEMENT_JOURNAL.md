@@ -23,7 +23,40 @@ Working prototype: TypeScript/Vite frontend + Python orchestrator + **process-ba
 - The orchestrator's local **subsystem SM is a mirror, not a predictor**: issuing a command does NOT advance it (real subsystems lag); it only follows the state the subsystem reports over MQTT. An expected-state **discrepancy check** warns if a subsystem never reports the state it was commanded into (window: `orchestration.state_expect_timeout` in `global.yaml`, default 10 s).
 - **The YAML is the single source of truth** (docs/CONFIG_CHANGE_GUIDE.md, implemented 2026-10-08): no state/event names, subsystem names, topics, durations or button rules are hardcoded in Python or TypeScript. The GUI derives its operator-button matrix, state-machine graphs, tones and display vocabulary from the same YAML, broadcast at startup; a rename in `backend/config/` is a config-only change.
 
-## Latest changes (2026-11-24 — staged measurement, R13+)
+## Latest changes (2026-11-27 — vision captures on object cards + flicker fixes)
+
+- **Vision capture images on the object cards** (real vision only): when
+  the vision subsystem is toggled REAL and its interface declares a `cwd`,
+  the orchestrator points the frontend server at `<cwd>/captures` and every
+  object card shows that object's capture (`<object_id>.jpg`, written by
+  the vision system) via the backend endpoint
+  `GET /api/vision-image/<object_id>` (served by the same websockets server
+  through its `process_request` HTTP hook; 404 when the file is not there
+  yet). The URL travels on `ObjectInfo.vision_image_url` in the status
+  broadcast AND in the per-object updates; in dev,
+  `frontend/vite.config.ts` proxies `/api/vision-image` to the backend port
+  (`VITE_BACKEND_PORT`, injected by `launch_gui.py` — default 8080; the
+  first attempt wrongly targeted 8081, a port nothing listens on).
+- **websockets Response API**: the endpoint initially built
+  `Response(status=..., body=...)` — the dataclass wants positional
+  `(status_code, reason_phrase, headers, body)`; the TypeError was surfaced
+  by websockets as a generic "Failed to open a WebSocket connection".
+- **Vision captures dir follows the SIM/REAL toggle** (the actual
+  "no image" bug): the directory was configured once at orchestrator start,
+  when vision was still SIMULATED — the operator then toggled vision to
+  REAL and the endpoint kept answering 503 while the object cards requested
+  the images. The configuration now re-evaluates on every toggle
+  (`_update_vision_captures_dir`); an end-to-end test proved the flow:
+  start (simulated, unset) → toggle REAL → `GET /api/vision-image/object_001`
+  → 200, image/jpeg.
+- **GUI flicker eliminated**: the object grid, the subsystem grid and the
+  alias select rebuilt their DOM on every status broadcast (several per
+  second). All three now update incrementally (cards reused by key, mutable
+  bits patched in place, reorder only when the order actually changed —
+  `appendChild` moves nodes and forces a reflow). Hover/selection states
+  survive the broadcasts.
+
+## Earlier changes (2026-11-24 — staged measurement, R13+)
 
 - **Robot measurement split into two stages** (operator request): the robot
   positions for the measurement (`measuring_xrf` / `measuring_raman`, work)
@@ -58,140 +91,6 @@ Working prototype: TypeScript/Vite frontend + Python orchestrator + **process-ba
   arguments (`--broker localhost --port 1883`) and its `cwd` may carry a
   YAML-escaped space (`Vanta\ xrf`) — the interface manager now un-escapes
   it. **242/242** pass; frontend build clean.
-
-## Earlier changes (2026-11-16 — scenario memory, R14 + stability fixes)
-
-- **Keep object scenario (R14)**: new top-bar switch, persisted server-side
-  (`backend/services/scenario_store.py`: atomic snapshot + settings). With it
-  on, a stop with unfinished objects saves a scenario snapshot; the next
-  start resumes it — no fresh box scan, objects keep their journey states
-  (persisted per-object at every transition in `backend/object_states/` and
-  reloaded at startup), stored points (R12, with consumption cursors) and the
-  pipeline bookkeeping (order, queue position, disk occupancy) are restored,
-  and mid-stage objects are re-driven by resume kicks (a kick re-runs a
-  dispatch state's event or fires the stage's outgoing event). The snapshot
-  is consumed on restore, discarded by Reset, and a **stale/unsafe** snapshot
-  (blueprint changed, object missing on disk, object in the hand / platform
-  rotating / robot task in flight) **refuses** the resume with a clear
-  message — never a half-reconciliation (docs: R14 in CONFIG_CHANGE_GUIDE).
-- **Bug found & fixed — the orchestrator constructor wiped the scenario**:
-  `WorkflowOrchestrator.__init__` called `object_manager.clear()`, which
-  deletes every `backend/object_states/*.json` on each startup — any
-  restart (the exact scenario the feature targets) lost all object states.
-  The clear now happens only on a fresh start / Reset, and a resume makes
-  the snapshot's object list authoritative (stale machines are dropped).
-- **Bug found & fixed — the frontend server shut down too late**:
-  `FrontendServer.stop()` signalled the server to close but hung on
-  `wait_closed()` while a client stayed connected — the (stopped) server
-  kept listening and serving commands to a dead orchestrator. `stop()` now
-  closes every live client connection before waiting, so the port frees
-  immediately (a restarted backend on the same port owns its connections).
-- **Test harness**: the WebSocket test client was rewritten (background
-  reader task; the old implementation cancelled `recv()` every 0.3 s which
-  broke the websockets keepalive and killed the connection mid-test), its
-  `drain_messages` yields to the loop (the polling callers' blocking sleeps
-  starved a purely synchronous drain), and test 19 reconnects after the
-  restart. Real-mode runners use a sanitized config copy (all
-  `metadata.interface` disabled — a suite run must never `docker compose
-  up` the real ROS stack). Test 19 covers the full cycle: run → safe pause →
-  stop (snapshot saved) → **fresh runner** → resume (no re-scan, states
-  kept, remaining objects completed, snapshot consumed) → final states.
-  **232/232** pass; frontend build clean.
-
-## Earlier changes (2026-11-04 — multi-point analysis dispatch, R13)
-
-The puntual analyses now walk ALL the AI points of interest, one per
-round (R13 in `docs/CONFIG_CHANGE_GUIDE.md`, built on the object journey
-the operator drafted: the `puntual_measurements` dispatch state):
-
-- `object.yaml`: after `ai_processing`, the object reaches
-  `puntual_measurements` — a state with **no actor** whose
-  `meta.points_dispatch` declares, per points label, the event that leads
-  to its analysis (`analyze_next_xrf_point` → XRF_analysis,
-  `analyze_next_raman_point` → RAMAN_analysis) and the
-  `puntual_measurements_complete` done event. Each analysis returns to
-  the dispatch state over its completion event; each dispatch transition
-  carries that round's commands (robot + analyzer).
-- The pipeline fires the dispatch: entering the state, it fires the first
-  declared event whose label still has unconsumed points, and the done
-  event when none remain. The number of points is **whatever the AI
-  report carried** (dynamic, R13b — `labels` in the producer YAML is the
-  label vocabulary, not a fixed count); the robot's measure requests
-  declare `select: next` — each measurement command **consumes** the next
-  unconsumed point of its label (per-object cursors in the points store).
-- Validation: dispatch events must leave the dispatch state and reference
-  producer-declared labels; `select` must be `all`/`next`.
-- **Found and fixed a paho-mqtt 2.x API break**: `MqttClient.disconnect()`
-  called `loop_stop(timeout=…)`/`disconnect(timeout=…)` — neither accepts
-  a timeout in paho 2.1, the `TypeError` was silently swallowed, and every
-  "stopped" orchestrator kept its MQTT connection and subscriptions alive,
-  processing messages forever (duplicated stores/pushes across tests, and
-  a likely cause of transient physical-invariant flaps). Disconnects now
-  actually happen.
-- Tests: Test 17 asserts one push per measurement round with distinct,
-  in-order coordinates; the journey-walk helper handles the dispatch
-  branch. **221/221** pass.
-
-## Earlier changes (2026-11-04 — interface lifecycle + broker-start fixes)
-
-Two fixes from the operator's first real-hardware attempt (Robot Arm 1
-switched to REAL in simulation mode):
-
-- **Toggling SIM→REAL no longer starts the subsystem's interface** — that
-  hook launched the real stack (`docker compose up`) the moment the chip
-  was pressed. The interface follows the *workflow* only: it starts at
-  workflow start and stops at the workflow stop state / GUI close. The
-  operator flow is: toggle the subsystems to REAL (routing only, nothing
-  starts), press Start — the orchestrator launches their interfaces and
-  waits in `starting` until the hardware reports ready.
-- **The launcher now refuses a busy MQTT port.** A stale broker left on
-  1883 (e.g. bound to loopback only, as a bare `mosquitto` run loads the
-  system config) made the launcher's own broker die silently at bind time
-  while its wait loop 'succeeded' against the stale one — the real
-  subsystems (reaching the broker through the LAN address) then got
-  TCP connect failures ("MQTT client is not connected"). The launch now
-  probe-binds the port up front (`check_ports_free` also covers it) and
-  the generated mosquitto config uses an explicit `listener` (all
-  interfaces).
-- Diagnosed from `backend/interface_logs/robot_first.log` (the interface
-  log captured the whole docker-compose run and the node's connect
-  errors) — exactly what the interface logs are for.
-- Tests: new Test 18 (SIM→REAL toggle starts no interface; workflow start
-  does; workflow stop shuts it down). Full suite **214/214**.
-
-## Earlier changes (2026-10-27 — object measurement points, R12)
-
-Objects now carry geometric data through their lifecycle, all of it
-config-declared (R12 in `docs/CONFIG_CHANGE_GUIDE.md`):
-
-- **Producers** declare a `points:` section in a `metadata.reports[]`
-  entry (kind / count / dimensions / optional labels): vision publishes
-  two gripper contact points `[x y z]` per discovered object; ai_analysis
-  publishes the surface points of interest `[x y z r p y]`, one per
-  analysis, labeled `xrf` / `raman`. Payloads ride the `/response` topic
-  through the R10 `response` format (`object_id_field` + `points_field`).
-- Object-driven commands now carry the **object id** (`command` format
-  `object_id_field`, set only when the command belongs to an object), so
-  every subsystem — and every real one — knows what it works on.
-- The orchestrator stores the points per object ID
-  (`backend/orchestrator/object_points.py`) and renders them in the
-  **object window** (Measurement points section: kind, source, labels,
-  coordinates).
-- **Consumers** declare `metadata.points_requests` (command → source +
-  kind, optionally narrowed by label or index): right after the
-  orchestrator publishes such a command, the selected points are pushed —
-  in order — on the consumer's dedicated topic (`<mqtt_topic>/points`,
-  `points_command` format). A command fired before its points are stored
-  (the first pick races the box-scan report) is deferred and delivered as
-  soon as the report arrives.
-- The simulated producers generate deterministic placeholder geometry;
-  validation cross-checks requests against the consumer's own events and
-  the producer's declared kinds/labels/count. Store cleared on reset.
-- Tests: new Test 17 (full simulated run: every robot command — pick,
-  place, measure_xrf, measure_raman, return — receives its points push
-  with the right shape; the object status carries both sets) + validation
-  refusals in Test 15. **211/211** pass; frontend build clean; verified in
-  the object window with headless-Chrome screenshots.
 
 ## Next steps
 

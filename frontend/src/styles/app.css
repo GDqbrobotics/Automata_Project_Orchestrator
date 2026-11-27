@@ -761,6 +761,16 @@ body {
   white-space: nowrap;
 }
 
+.object-vision-image {
+  width: 100%;
+  max-height: 120px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  border: 1px solid var(--border-soft);
+  margin-top: 4px;
+}
+
 /* subsystems */
 .subsystem-grid {
   display: grid;
