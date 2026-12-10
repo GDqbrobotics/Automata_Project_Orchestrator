@@ -39,7 +39,7 @@ metadata:
   interface:
     enabled: true
     startup: 'docker compose -f docker-compose.orbbec.yml start automata-cv '
-    shutdown: 'docker compose -f docker-compose.orbbec.yml stop automata-cv '
+    shutdown: docker compose -f docker-compose.orbbec.yml stop automata-cv && rm -rf captures/*
     cwd: ~/colcon_ws/automata_detection
 
 states:

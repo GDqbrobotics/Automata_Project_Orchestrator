@@ -87,7 +87,11 @@ object_workflow:
     object_going_first_position: rotating
     ai_processing: planning
     XRF_analysis: measuring
+    xrf_point_reached: measuring
+    xrf_measure_done: measuring
     RAMAN_analysis: measuring
+    raman_point_reached: measuring
+    raman_measure_done: measuring
     moving_to_box: moving
     object_analyzed: analyzed
 

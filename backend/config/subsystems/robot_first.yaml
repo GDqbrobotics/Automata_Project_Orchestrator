@@ -16,9 +16,14 @@ metadata:
     # Positioning for measurement (robot moves to point)
     measuring_xrf: 3.0
     measuring_raman: 3.0
-    # Instrument measurement (delegated to xrf/raman subsystems)
-    xrf_point_reached: 6.0
-    raman_point_reached: 6.0
+    # At the measurement point: the robot LEAVES the point when the
+    # instrument's measure is done (the object journey fires
+    # measurement_complete when the analyzer reports ready). The duration
+    # is a safety timeout only — it must exceed the instrument's own
+    # measuring time so the external trigger wins the race (the real
+    # robot waits for the command; only the sim self-completes).
+    xrf_point_reached: 8.0
+    raman_point_reached: 8.0
     returning: 2.5
 
   interface:

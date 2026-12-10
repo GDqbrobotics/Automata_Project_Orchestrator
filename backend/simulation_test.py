@@ -1215,9 +1215,18 @@ def test_object_state_machine_config() -> None:
         ],
         # Staged round (R13+): the OBJECT's XRF_analysis -> xrf_point_reached
         # transition fires the instrument measure request when the robot
-        # reports reaching the point (the robot's positioning stage ends).
+        # reports reaching the point (the robot's positioning stage ends);
+        # the round's leave transition tells the robot the measure is done
+        # (robot_first/measurement_complete) so it leaves the point and
+        # reports ready BEFORE the next round's command or the return.
         "XRF_analysis": ["xrf/measure"],
         "RAMAN_analysis": ["raman/measure"],
+        # The instrument's stage ends when the analyzer reports ready; its
+        # leave transition tells the robot the measure is done (the robot
+        # then leaves the point and reports ready, completing the
+        # robot-leaving stage before the round returns to the dispatch).
+        "xrf_point_reached": ["robot_first/measurement_complete"],
+        "raman_point_reached": ["robot_first/measurement_complete"],
     }
     for state, expected_events in expected_scoped_events.items():
         if state not in manager.config.states:

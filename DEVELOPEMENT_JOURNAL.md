@@ -55,6 +55,19 @@ Working prototype: TypeScript/Vite frontend + Python orchestrator + **process-ba
   bits patched in place, reorder only when the order actually changed —
   `appendChild` moves nodes and forces a reflow). Hover/selection states
   survive the broadcasts.
+- **End-of-round sequencing fixed** (operator report: the robot received
+  `return` while still at the measurement point, then skipped the returning
+  phase): the round's instrument stage is now split in two on the object
+  journey — `xrf_point_reached` (actor `xrf`: the analyzer measures; its
+  leave fires `robot_first/measurement_complete`) and `xrf_measure_done`
+  (actor `robot_first`: the robot leaves the point; the stage ends on the
+  robot's ready) — same for raman. Splitting removes the circular wait (the
+  pipeline can only tell the robot the measure is done AFTER the instrument
+  finishes, and the next command is issued only once the robot is back at
+  ready), so the `return` command is issued when the robot is ready and the
+  `returning → ready` task-chain (`actor_op: return`) runs for real
+  (verified in the suite timeline: `return` → `returning` → `ready` → next
+  `pick`; zero rejected commands in the full run).
 
 ## Earlier changes (2026-11-24 — staged measurement, R13+)
 
