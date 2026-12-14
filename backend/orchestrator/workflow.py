@@ -47,7 +47,7 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -1161,7 +1161,17 @@ class WorkflowOrchestrator:
             if ids_cfg.get("count_source") == "num_objects"
             else 0
         )
-        objects = [fmt.format(i=i) for i in range(1, count + 1)]
+        if fmt == "timestamp":
+            # Generate timestamp-based random IDs
+            import time
+            import random
+            objects = []
+            for _ in range(count):
+                timestamp = int(time.time() * 1000000) % 1_000_000  # microseconds
+                random_suffix = random.randint(1000, 9999)
+                objects.append(f"{timestamp}{random_suffix}")
+        else:
+            objects = [fmt.format(i=i) for i in range(1, count + 1)]
         # Built through the subsystem's response format (R10).
         return adapter.message_format.response.build(
             rep.get("type", "ok"), objects, count

@@ -14,7 +14,7 @@ metadata:
 
   interface:
     enabled: true
-    startup: python vanta_mqtt_app.py --broker localhost --port 1883
+    startup: python vanta_mqtt_app.py --broker localhost --port 1883 --device usb
     shutdown: ls
     cwd: ~/mqtt_python_application/mqtt_client_tutorial/applications/Vanta\ xrf/
 states:

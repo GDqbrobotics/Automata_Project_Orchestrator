@@ -57,7 +57,7 @@ simulation:
   # (seconds).
   default_work_duration: 2.0
   # Object IDs reported after a box scan (simulated vision + debug panel).
-  object_id_format: 'object_{i:03d}'
+  object_id_format: 'timestamp'
 
 object_workflow:
   # State display order and colors for the frontend.
